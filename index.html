@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>3D Открытка</title>
+<style>
+  /* ===== Базовые сбросы и полноэкранный режим ===== */
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #000;
+    /* 100dvh для мобильных браузеров / Telegram Mini App */
+    height: 100dvh;
+    /* Убираем выделение и тап-подсветку */
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* ===== Звёздное небо (canvas на заднем плане) ===== */
+  #stars {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 0;
+    pointer-events: none; /* не мешает взаимодействию с открыткой */
+    background: radial-gradient(ellipse at 50% 50%, #0a0a1a 0%, #000 100%);
+  }
+
+  /* ===== Сцена 3D ===== */
+  #scene {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    /* Перспектива для 3D-эффекта */
+    perspective: 1200px;
+    perspective-origin: 50% 50%;
+    /* Запрещаем скролл при вращении */
+    touch-action: none;
+    /* Учитываем safe-area (вырезы, Telegram) */
+    padding: env(safe-area-inset-top) env(safe-area-inset-right)
+             env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+
+  /* ===== Контейнер карточки (вращается) ===== */
+  #card {
+    position: relative;
+    /* Пропорция открытки ~3:2, адаптивно под экран */
+    width: min(86vw, 560px);
+    aspect-ratio: 3 / 2;
+    /* 3D-сохранение */
+    transform-style: preserve-3d;
+    /* Начальный поворот: лицевая сторона */
+    transform: rotateX(0deg) rotateY(0deg);
+    will-change: transform;
+    cursor: grab;
+    /* Тень/подсветка вокруг карточки */
+    filter: drop-shadow(0 20px 40px rgba(0,0,0,0.7))
+            drop-shadow(0 0 30px rgba(80,120,255,0.15));
+  }
+
+  #card:active { cursor: grabbing; }
+
+  /* ===== Стороны карточки ===== */
+  .face {
+    position: absolute;
+    inset: 0;
+    border-radius: 10px; /* уменьшено скругление */
+    overflow: hidden;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    /* Небольшая толщина: имитируем через box-shadow и сдвиг */
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.08);
+    background: #111;
+  }
+
+  /* Лицевая сторона */
+  .face-front {
+    transform: translateZ(6px); /* половина толщины */
+  }
+
+  /* Оборотная сторона — повёрнута на 180° */
+  .face-back {
+    transform: rotateY(180deg) translateZ(6px);
+  }
+
+  /* Картинки внутри сторон */
+  .face img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    pointer-events: none;
+    -webkit-user-drag: none;
+  }
+
+  /* Placeholder (если картинка не загрузилась) */
+  .placeholder {
+    position: absolute;
+    inset: 0;
+    display: none; /* показываем при ошибке загрузки */
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    gap: 10px;
+    background: linear-gradient(135deg, #1a1a3a 0%, #2a1a3a 50%, #0a1a2a 100%);
+    color: rgba(255,255,255,0.5);
+    font-family: system-ui, -apple-system, sans-serif;
+    font-size: 14px;
+    text-align: center;
+    padding: 16px;
+  }
+  .placeholder svg {
+    width: 48px;
+    height: 48px;
+    opacity: 0.5;
+  }
+  .placeholder.active { display: flex; }
+
+  /* ===== Подсказка «Покрути меня» ===== */
+  #hint {
+    position: fixed;
+    bottom: calc(24px + env(safe-area-inset-bottom));
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2;
+    color: rgba(255,255,255,0.45);
+    font-family: system-ui, -apple-system, sans-serif;
+    font-size: 13px;
+    letter-spacing: 0.5px;
+    pointer-events: none;
+    transition: opacity 0.6s ease;
+    white-space: nowrap;
+    text-shadow: 0 0 10px rgba(0,0,0,0.8);
+  }
+  #hint.hidden { opacity: 0; }
+
+  /* ===== Адаптив для ландшафта на мобильных ===== */
+  @media (orientation: landscape) and (max-height: 500px) {
+    #card {
+      width: min(60vw, 480px);
+    }
+  }
+</style>
+</head>
+<body>
+
+<!-- Звёздное небо -->
+<canvas id="stars"></canvas>
+
+<!-- 3D-сцена -->
+<div id="scene">
+  <div id="card">
+    <!-- Лицевая сторона -->
+    <div class="face face-front">
+      <img id="frontImg" alt="Лицевая сторона">
+      <div class="placeholder" id="frontPlaceholder">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+          <rect x="3" y="3" width="18" height="18" rx="2"/>
+          <circle cx="8.5" cy="8.5" r="1.5"/>
+          <path d="M21 15l-5-5L5 21"/>
+        </svg>
+        <span>Лицевая картинка</span>
+      </div>
+    </div>
+
+    <!-- Оборотная сторона -->
+    <div class="face face-back">
+      <img id="backImg" alt="Оборотная сторона">
+      <div class="placeholder" id="backPlaceholder">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+          <rect x="3" y="3" width="18" height="18" rx="2"/>
+          <path d="M7 8h10M7 12h10M7 16h6"/>
+        </svg>
+        <span>Обратная сторона с пожеланием</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Подсказка -->
+<div id="hint">Покрути меня ✦</div>
+
+<script>
+/* ============================================================
+   1. НАСТРОЙКИ — ЗАМЕНИТЕ ПУТИ НА СВОИ КАРТИНКИ
+   ============================================================ */
+const FRONT_IMAGE = "лицевая.png"; // лицевая картинка
+const BACK_IMAGE  = "задник.png";  // обратная картинка с пожеланием
+
+/* ============================================================
+   2. ЗАГРУЗКА КАРТИНОК + PLACEHOLDER ПРИ ОШИБКЕ
+   ============================================================ */
+const frontImg = document.getElementById('frontImg');
+const backImg  = document.getElementById('backImg');
+const frontPlaceholder = document.getElementById('frontPlaceholder');
+const backPlaceholder  = document.getElementById('backPlaceholder');
+
+function loadImage(imgEl, placeholderEl, src) {
+  imgEl.onload = () => {
+    placeholderEl.classList.remove('active');
+    imgEl.style.display = 'block';
+  };
+  imgEl.onerror = () => {
+    imgEl.style.display = 'none';
+    placeholderEl.classList.add('active');
+  };
+  imgEl.src = src;
+}
+
+loadImage(frontImg, frontPlaceholder, FRONT_IMAGE);
+loadImage(backImg, backPlaceholder, BACK_IMAGE);
+
+/* ============================================================
+   3. ЗВЁЗДНОЕ НЕБО (canvas, оптимизировано)
+   ============================================================ */
+(function initStars() {
+  const canvas = document.getElementById('stars');
+  const ctx = canvas.getContext('2d');
+  let stars = [];
+  let W = 0, H = 0;
+  let dpr = Math.min(window.devicePixelRatio || 1, 2); // ограничиваем DPR для производительности
+
+  // Количество звёзд (разумно для мобильных)
+  const STAR_COUNT = 220;
+
+  function resize() {
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width  = W * dpr;
+    canvas.height = H * dpr;
+    canvas.style.width  = W + 'px';
+    canvas.style.height = H + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function createStars() {
+    stars = [];
+    for (let i = 0; i < STAR_COUNT; i++) {
+      stars.push({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        r: Math.random() * 1.4 + 0.3,          // радиус
+        baseAlpha: Math.random() * 0.6 + 0.3,  // базовая яркость
+        twinkleSpeed: Math.random() * 0.02 + 0.005,
+        phase: Math.random() * Math.PI * 2,
+        // Параллакс: звёзды чуть дрейфуют
+        vx: (Math.random() - 0.5) * 0.04,
+        vy: (Math.random() - 0.5) * 0.04,
+        // Глубина для параллакса от мыши
+        depth: Math.random() * 0.5 + 0.2
+      });
+    }
+  }
+
+  // Смещение от мыши для параллакса
+  let mouseX = 0, mouseY = 0;
+  let targetMouseX = 0, targetMouseY = 0;
+
+  window.addEventListener('pointermove', (e) => {
+    // Нормализуем в диапазон -1..1
+    targetMouseX = (e.clientX / W - 0.5) * 2;
+    targetMouseY = (e.clientY / H - 0.5) * 2;
+  }, { passive: true });
+
+  let lastTime = 0;
+  function animate(t) {
+    const dt = Math.min((t - lastTime) / 16.67, 3); // нормализация по 60fps
+    lastTime = t;
+
+    // Плавное следование за мышью
+    mouseX += (targetMouseX - mouseX) * 0.05;
+    mouseY += (targetMouseY - mouseY) * 0.05;
+
+    ctx.clearRect(0, 0, W, H);
+
+    for (const s of stars) {
+      // Дрейф
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      // Заворачиваем за края
+      if (s.x < 0) s.x += W;
+      if (s.x > W) s.x -= W;
+      if (s.y < 0) s.y += H;
+      if (s.y > H) s.y -= H;
+
+      // Мерцание
+      s.phase += s.twinkleSpeed * dt;
+      const twinkle = 0.6 + 0.4 * Math.sin(s.phase);
+      const alpha = s.baseAlpha * twinkle;
+
+      // Параллакс от мыши (звёзды смещаются в зависимости от глубины)
+      const px = s.x - mouseX * 20 * s.depth;
+      const py = s.y - mouseY * 20 * s.depth;
+
+      ctx.beginPath();
+      ctx.arc(px, py, s.r, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(255,255,255,${alpha.toFixed(3)})`;
+      ctx.fill();
+    }
+
+    requestAnimationFrame(animate);
+  }
+
+  // Обработка resize с дебаунсом
+  let resizeTimer;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      resize();
+      createStars();
+    }, 150);
+  });
+
+  resize();
+  createStars();
+  requestAnimationFrame(animate);
+})();
+
+/* ============================================================
+   4. 3D-ВРАЩЕНИЕ КАРТОЧКИ (pointer events + инерция + пружина)
+   ============================================================ */
+(function initCardRotation() {
+  const card = document.getElementById('card');
+  const hint = document.getElementById('hint');
+  const scene = document.getElementById('scene');
+
+  // Текущие углы поворота
+  let rotX = 0; // наклон по X (ограничен)
+  let rotY = 0; // вращение по Y (свободное)
+
+  // Скорости (для инерции)
+  let velX = 0;
+  let velY = 0;
+
+  // Состояние перетаскивания
+  let isDragging = false;
+  let lastX = 0, lastY = 0;
+  let lastTime = 0;
+
+  // Ограничение наклона по X
+  const MAX_TILT_X = 60; // градусов
+
+  // Коэффициенты
+  const ROTATION_SPEED = 0.35;  // чувствительность вращения
+  const INERTIA_DAMPING = 0.94; // затухание инерции (ближе к 1 — дольше крутится)
+  const SPRING_STRENGTH = 0.08; // пружина для возврата наклона X к 0? Нет — оставляем свободный наклон в пределах
+  const MIN_VELOCITY = 0.01;    // порог остановки
+
+  // Параллакс от мыши (лёгкий наклон)
+  let parallaxX = 0, parallaxY = 0;
+  let targetParallaxX = 0, targetParallaxY = 0;
+  let hasInteracted = false;
+
+  // ----- Вспомогательная функция: применить трансформацию -----
+  function applyTransform() {
+    // Параллакс добавляем только когда не тащим
+    const px = isDragging ? 0 : parallaxX;
+    const py = isDragging ? 0 : parallaxY;
+    card.style.transform =
+      `rotateX(${(rotX + py).toFixed(2)}deg) rotateY(${(rotY + px).toFixed(2)}deg)`;
+  }
+
+  // ----- Начало перетаскивания -----
+  function onPointerDown(e) {
+    // Только основная кнопка мыши или касание
+    if (e.button !== undefined && e.button !== 0) return;
+
+    isDragging = true;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    lastTime = performance.now();
+
+    // Сбрасываем инерцию при новом касании
+    velX = 0;
+    velY = 0;
+
+    // Прячем подсказку после первого взаимодействия
+    if (!hasInteracted) {
+      hasInteracted = true;
+      hint.classList.add('hidden');
+    }
+
+    card.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  }
+
+  // ----- Процесс перетаскивания -----
+  function onPointerMove(e) {
+    if (!isDragging) return;
+
+    const now = performance.now();
+    const dt = Math.max(now - lastTime, 1); // мс
+
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+
+    // Изменение углов пропорционально смещению
+    const dRotY = dx * ROTATION_SPEED;
+    const dRotX = -dy * ROTATION_SPEED; // инвертируем, чтобы тянуть вниз = наклон вниз
+
+    rotY += dRotY;
+    rotX += dRotX;
+
+    // Ограничиваем наклон по X
+    rotX = Math.max(-MAX_TILT_X, Math.min(MAX_TILT_X, rotX));
+
+    // Вычисляем скорость (градусы за мс)
+    velY = dRotY / dt;
+    velX = dRotX / dt;
+
+    lastX = e.clientX;
+    lastY = e.clientY;
+    lastTime = now;
+
+    applyTransform();
+    e.preventDefault();
+  }
+
+  // ----- Конец перетаскивания -----
+  function onPointerUp(e) {
+    if (!isDragging) return;
+    isDragging = false;
+    card.releasePointerCapture(e.pointerId);
+  }
+
+  // ----- Инерция и параллакс в цикле анимации -----
+  let lastFrameTime = performance.now();
+  function animate() {
+    const now = performance.now();
+    const dt = Math.min((now - lastFrameTime) / 16.67, 3); // нормализация к 60fps
+    lastFrameTime = now;
+
+    if (!isDragging) {
+      // Инерция
+      if (Math.abs(velY) > MIN_VELOCITY || Math.abs(velX) > MIN_VELOCITY) {
+        rotY += velY * dt * 16.67;
+        rotX += velX * dt * 16.67;
+
+        // Затухание
+        velY *= Math.pow(INERTIA_DAMPING, dt);
+        velX *= Math.pow(INERTIA_DAMPING, dt);
+
+        // Ограничиваем наклон по X
+        if (rotX > MAX_TILT_X) {
+          rotX = MAX_TILT_X;
+          velX = 0;
+        } else if (rotX < -MAX_TILT_X) {
+          rotX = -MAX_TILT_X;
+          velX = 0;
+        }
+
+        // Лёгкая пружина: если инерция почти остановилась, плавно возвращаем наклон X к 0?
+        // Нет — пусть остаётся там, где остановился, но можно добавить мягкий возврат.
+        // По ТЗ наклон ограничен, но не обязан возвращаться. Оставим как есть.
+
+        applyTransform();
+      }
+
+      // Параллакс от мыши (плавное следование)
+      parallaxX += (targetParallaxX - parallaxX) * 0.08;
+      parallaxY += (targetParallaxY - parallaxY) * 0.08;
+
+      // Применяем параллакс, если нет активной инерции (или всегда — он лёгкий)
+      if (Math.abs(velY) <= MIN_VELOCITY && Math.abs(velX) <= MIN_VELOCITY) {
+        applyTransform();
+      }
+    }
+
+    requestAnimationFrame(animate);
+  }
+
+  // ----- Параллакс от мыши (только ПК) -----
+  scene.addEventListener('pointermove', (e) => {
+    if (isDragging) return;
+    if (e.pointerType === 'touch') return; // на тач не делаем параллакс
+
+    const rect = scene.getBoundingClientRect();
+    const nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2;  // -1..1
+    const ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
+
+    // Небольшой наклон: до ±6 градусов
+    targetParallaxY = nx * 6;   // по Y (горизонтальное движение мыши)
+    targetParallaxX = -ny * 4;  // по X (вертикальное) — инвертируем
+  }, { passive: true });
+
+  // Сброс параллакса, когда мышь уходит
+  scene.addEventListener('pointerleave', () => {
+    targetParallaxX = 0;
+    targetParallaxY = 0;
+  }, { passive: true });
+
+  // ----- Слушатели событий -----
+  card.addEventListener('pointerdown', onPointerDown);
+  card.addEventListener('pointermove', onPointerMove);
+  card.addEventListener('pointerup', onPointerUp);
+  card.addEventListener('pointercancel', onPointerUp);
+
+  // Запуск цикла анимации
+  requestAnimationFrame(animate);
+
+  // Начальное применение
+  applyTransform();
+})();
+</script>
+</body>
+</html>
